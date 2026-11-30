@@ -104,6 +104,7 @@ jobs:
           LSE_API_KEY: ${{ secrets.LSE_API_KEY || secrets.LSE }}
           OM_MCP_TOKEN: ${{ secrets.OM_MCP_TOKEN }}
           OM_MCP_TOKEN_2: ${{ secrets.OM_MCP_TOKEN_2 }}
+          COT_SOCRATA_TOKEN: ${{ secrets.COT_SOCRATA_TOKEN }}   # optional free Socrata app token — lifts the anon IP throttle on GitHub-runner egress
         run: |
           cd /home/user
           FLAGS="--allow-partial"
