@@ -21,7 +21,7 @@ jobs:
         with:
           repository: callmeforex/xau-elite-fx
           token: ${{ secrets.GH_PAT }}
-          ref: 378c1e9274a2eec7cbd7cd87c59fede9acf499ab
+          ref: 290c127ebe406bfe2147c037fe032d0c25ef3ef1
           persist-credentials: false
           fetch-depth: 1
       - name: Set up Node
