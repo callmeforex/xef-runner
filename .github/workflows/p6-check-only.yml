@@ -1,0 +1,35 @@
+name: Phase 6 isolated safety check (no deploy)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xef-p6-check-only
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Exact reviewed test commit: this workflow has no push/schedule/PR trigger.
+      - name: Checkout reviewed verification source
+        uses: actions/checkout@v4
+        with:
+          repository: callmeforex/xau-elite-fx
+          token: ${{ secrets.GH_PAT }}
+          ref: 378c1e9274a2eec7cbd7cd87c59fede9acf499ab
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+      - name: Prove fail-closed checks without deploying
+        env:
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
+        run: bash tools/p6-ci-harness/run.sh --check-only
