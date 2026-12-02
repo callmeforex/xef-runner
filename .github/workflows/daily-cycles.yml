@@ -317,12 +317,20 @@ jobs:
           TD_KEY: ${{ secrets.TD_KEY }}
         run: bash /home/user/bias-v2/run.sh || echo "::warning::bias-v2 refresh failed — previous page stays live"
 
+      - name: Set up Node for isolated Phase 6 checks
+        if: env.SKIP != '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
       - name: Deploy both sites to Surge
         if: env.SKIP != '1'
         env:
           SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
-        run: bash /home/user/deploy-sites.sh
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
+        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
 
       - name: Verify live after deploy (the desk customers read must be this session's)
         if: env.SKIP != '1'

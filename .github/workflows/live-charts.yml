@@ -66,13 +66,21 @@ jobs:
           C.log('live-charts: %s' % r)
           EOF
 
+      - name: Set up Node for isolated Phase 6 checks
+        if: steps.gate.outputs.skip != '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
       - name: Deploy both sites to Surge
         if: steps.gate.outputs.skip != '1'
         env:
           SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
           XEF_KEEP_BUILD_STAMP: '1'
-        run: bash /home/user/deploy-sites.sh
+        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
 
       - name: Commit updated gold bars
         if: steps.gate.outputs.skip != '1'
