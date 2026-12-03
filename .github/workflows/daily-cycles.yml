@@ -94,7 +94,11 @@ concurrency:
 jobs:
   run-cycle:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    # The full 34-instrument chain includes both bias and future-candle calls,
+    # followed by 34 sniper calls. Slow but valid model responses exceeded the
+    # old 60-minute step cap after bias was written and before sniper ran.
+    # Keep a bounded job budget while allowing all mandatory stages to finish.
+    timeout-minutes: 240
     steps:
       - name: Checkout private repo
         uses: actions/checkout@v4
@@ -238,7 +242,7 @@ jobs:
 
       - name: Run the cycle (real model call on the CI_KEY / ASHNA_KEY secret)
         if: env.SKIP != '1'
-        timeout-minutes: 60
+        timeout-minutes: 195
         env:
           ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
           ASHNA_MODEL: beam-free
