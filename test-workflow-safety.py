@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline structural and Git fault-injection checks; never dispatches or deploys."""
-import subprocess,tempfile,unittest
+import re,subprocess,tempfile,unittest
 from pathlib import Path
 import yaml
 D=Path(__file__).resolve().parent/'.github/workflows'
@@ -15,6 +15,7 @@ class Tests(unittest.TestCase):
     if 'run' in st:
      with self.subTest(name=name,step=st.get('name')):
       p=subprocess.run(['bash','-n'],input=st['run'],text=True,capture_output=True);self.assertEqual(p.returncode,0,p.stderr)
+      self.assertIsNone(re.search(r'\$\{\{\s*inputs\.',st['run']),f'{name} / {st.get("name")} interpolates workflow inputs directly in run:')
  def test_builds_do_not_hold_gold_release_lock(self):
   for name in ['daily-cycles.yml','refresh-data.yml']:
    d=document(name);self.assertNotEqual(d['concurrency']['group'],'xef-deploy')

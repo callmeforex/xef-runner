@@ -108,10 +108,11 @@ jobs:
           OM_MCP_TOKEN: ${{ secrets.OM_MCP_TOKEN }}
           OM_MCP_TOKEN_2: ${{ secrets.OM_MCP_TOKEN_2 }}
           COT_SOCRATA_TOKEN: ${{ secrets.COT_SOCRATA_TOKEN }}   # optional free Socrata app token — lifts the anon IP throttle on GitHub-runner egress
+          INPUT_ALLOW_PARTIAL: ${{ inputs.allow_partial }}
         run: |
           cd /home/user
           FLAGS="--allow-partial"
-          if [ "${{ inputs.allow_partial }}" = "false" ]; then FLAGS=""; fi
+          if [ "$INPUT_ALLOW_PARTIAL" = "false" ]; then FLAGS=""; fi
           python3 refresh-page-data.py $FLAGS
 
       - name: Rebuild macro history from freshly updated terminal-data.js
@@ -123,9 +124,11 @@ jobs:
       - name: Which instruments' daily bias is behind their own last closed candle?
         if: env.SKIP_REFRESH != '1'
         id: bias_gate
+        env:
+          INPUT_REBUILD_BIAS: ${{ inputs.rebuild_bias }}
         run: |
           cd /home/user
-          if [ "${{ inputs.rebuild_bias }}" = "true" ]; then
+          if [ "$INPUT_REBUILD_BIAS" = "true" ]; then
             echo "::notice::rebuild_bias=true — rebuilding all 34 daily-bias cards"
             echo "STALE_SYMS=ALL" >> "$GITHUB_ENV"
             exit 0

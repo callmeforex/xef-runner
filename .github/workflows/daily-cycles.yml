@@ -123,9 +123,16 @@ jobs:
       - name: Decide which cycle to run (and skip when today's desk is already built)
         id: gate
         timeout-minutes: 5
+        env:
+          INPUT_CYCLE: ${{ inputs.cycle }}
+          INPUT_REBUILD: ${{ inputs.rebuild }}
         run: |
-          CYCLE="${{ inputs.cycle }}"
-          REBUILD="${{ inputs.rebuild }}"
+          CYCLE="$INPUT_CYCLE"
+          REBUILD="$INPUT_REBUILD"
+          case "$CYCLE" in
+            ""|daily-bias|sniper-refresh|position-check|if-behind) ;;
+            *) echo "::error::invalid cycle input"; exit 1 ;;
+          esac
           if [ "${{ github.event_name }}" != "schedule" ] && [ "$REBUILD" != "if-behind" ]; then
             [ -z "$CYCLE" ] && CYCLE="daily-bias"
             echo "manual dispatch → cycle=$CYCLE rebuild=$REBUILD (freshness gate bypassed)"
@@ -267,19 +274,24 @@ jobs:
           OM_MCP_TOKEN: ${{ secrets.OM_MCP_TOKEN }}
           OM_MCP_TOKEN_2: ${{ secrets.OM_MCP_TOKEN_2 }}
           XEF_FORCE_REBUILD: ${{ (inputs.rebuild == 'true' || inputs.rebuild == 'yes') && '1' || '0' }}
+          INPUT_SETUP: ${{ inputs.setup }}
+          INPUT_ENTRY: ${{ inputs.entry }}
+          INPUT_SL: ${{ inputs.sl }}
+          INPUT_TP: ${{ inputs.tp }}
+          INPUT_FILLED: ${{ inputs.filled }}
         run: |
           cd /home/user
           echo "cycle resolved: $CYCLE (trigger: ${{ github.event_name }} ${{ github.event.schedule }})"
           case "$CYCLE" in
             position-check)
-              if [ -z "${{ inputs.setup }}" ] || [ -z "${{ inputs.entry }}" ] || [ -z "${{ inputs.sl }}" ] || [ -z "${{ inputs.tp }}" ]; then
+              if [ -z "$INPUT_SETUP" ] || [ -z "$INPUT_ENTRY" ] || [ -z "$INPUT_SL" ] || [ -z "$INPUT_TP" ]; then
                 echo "::error::position-check needs YOUR fill — fill the setup / entry / sl / tp fields in the Run-workflow form"
                 exit 1
               fi
-              FILLED=""
-              [ -n "${{ inputs.filled }}" ] && FILLED="--filled ${{ inputs.filled }}"
+              FILLED_ARGS=()
+              [ -n "$INPUT_FILLED" ] && FILLED_ARGS=(--filled "$INPUT_FILLED")
               python3 fetch-position.py
-              python3 build-position-request.py --setup "${{ inputs.setup }}" --entry "${{ inputs.entry }}" --sl "${{ inputs.sl }}" --tp "${{ inputs.tp }}" $FILLED
+              python3 build-position-request.py --setup "$INPUT_SETUP" --entry "$INPUT_ENTRY" --sl "$INPUT_SL" --tp "$INPUT_TP" "${FILLED_ARGS[@]}"
               python3 call-position-check.py
               python3 publish-position-check.py
               ;;
