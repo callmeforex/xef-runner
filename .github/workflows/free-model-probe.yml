@@ -13,6 +13,8 @@ jobs:
         with:
           repository: callmeforex/xau-elite-fx
           token: ${{ secrets.GH_PAT }}
+      - name: Install site test dependency
+        run: python3 -m pip install --quiet websocket-client
       - name: Run offline price-guard tests
         env:
           PYTHONDONTWRITEBYTECODE: '1'
