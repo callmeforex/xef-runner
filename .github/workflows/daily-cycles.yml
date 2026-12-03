@@ -88,7 +88,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: xef-run-cycle-build
+  group: xef-data-build
   cancel-in-progress: false
 
 jobs:

@@ -23,7 +23,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: xef-refresh-build
+  group: xef-data-build
   cancel-in-progress: false
 
 jobs:

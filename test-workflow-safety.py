@@ -22,6 +22,7 @@ class Tests(unittest.TestCase):
    self.assertTrue(d['jobs']['release']['needs'])
    bundle=step(allsteps(name),'Bundle successful build')['run'];self.assertIn(':(exclude)chartdata-master/chart-XAUUSD-*.json',bundle);self.assertIn(':(exclude)xau-elite-fonda/public/chartdata/chart-XAUUSD-*.json',bundle);self.assertIn(':(exclude)xau-elite-fonda2/public/chartdata/chart-XAUUSD-*.json',bundle)
    merge=step(d['jobs']['release']['steps'],'Merge build')['run'];self.assertIn('git apply --3way --index',merge);self.assertIn('exit 1',merge)
+  self.assertEqual(document('daily-cycles.yml')['concurrency']['group'],document('refresh-data.yml')['concurrency']['group'])
   self.assertEqual(document('live-charts.yml')['concurrency']['group'],'xef-deploy')
  def test_predeploy_checks_and_verified_commit_order(self):
   for name in ['daily-cycles.yml','refresh-data.yml','live-charts.yml']:
