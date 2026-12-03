@@ -1,0 +1,43 @@
+name: Sniper gold generation check (no deployment)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout site
+        uses: actions/checkout@v4
+        with:
+          repository: callmeforex/xau-elite-fx
+          token: ${{ secrets.GH_PAT }}
+      - name: Install dependencies
+        run: python3 -m pip install --quiet websocket-client requests
+      - name: Fetch measured gold book for this isolated run
+        run: python3 tools/refresh-gold-book.py
+      - name: Generate and validate gold setup without deployment
+        timeout-minutes: 12
+        env:
+          CI_KEY: ${{ secrets.CI_KEY }}
+          ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
+          GOLD_MODEL: beam-free
+          GOLD_EFFORT: high
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          from refresh import sniper_ai as S, common as C
+          pub=next(p for p in C.PUBLIC if os.path.isdir(p))
+          payload, problems, meta=S.build_symbol(pub,'XAUUSD',force=True,verbose=True)
+          print('generation outcome:',bool(payload),'calls:',meta.get('calls'), 'model:',meta.get('model'), flush=True)
+          for p in problems:print('REASON:',p,flush=True)
+          if not payload:sys.exit(1)
+          for k in ('dailySniper','intradaySetups','scalpSetups'):
+              for item in payload.get(k) or []:
+                  print('VALID',k,'entry',item.get('entryZoneLow'),item.get('entryZoneHigh'),
+                        'stop',item.get('stopLoss'),'target',item.get('takeProfit1'),
+                        'reasoning',item.get('reasoning'),flush=True)
+          print('reference',payload.get('spotAtGeneration'),'post-response',payload.get('quoteCheckedAfterModel'),flush=True)
+          PY
