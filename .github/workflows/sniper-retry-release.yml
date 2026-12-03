@@ -1,0 +1,134 @@
+name: Controlled retry for withheld Sniper instruments
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: xef-deploy
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: Checkout site
+        uses: actions/checkout@v4
+        with:
+          repository: callmeforex/xau-elite-fx
+          token: ${{ secrets.GH_PAT }}
+          fetch-depth: 0
+      - name: Map repo path
+        run: sudo ln -sfn "$GITHUB_WORKSPACE" /home/user
+      - name: Install dependencies
+        run: python3 -m pip install --quiet websocket-client requests
+      - name: Restore current live bias and sniper data, without downgrading
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, json, os, urllib.request
+          from refresh import sniper as S
+          pairs=[('https://xau-elite-fx.surge.sh','xau-elite-fonda'),('https://xau-elite-fx2.surge.sh','xau-elite-fonda2')]
+          files=['bias-all.json','daily-bias-locked.js','sniper/index.json'] + ['%s/%s.json'%(folder,sym) for folder in ('bias','sniper') for sym in S.UNIVERSE]
+          def pull(job):
+              host, tree, path=job
+              req=urllib.request.Request(host+'/'+path+'?release-baseline=1',headers={'Cache-Control':'no-cache','User-Agent':'XEF-release'})
+              with urllib.request.urlopen(req,timeout=35) as r: raw=r.read()
+              if path.endswith('.json'):
+                  doc=json.loads(raw)
+                  if path=='bias-all.json' and (len(doc.get('symbols') or {})!=34 or any(not x.get('elementByElementAudit') for x in (doc.get('symbols') or {}).values())):
+                      raise ValueError('incomplete live bias index')
+                  if path=='sniper/index.json' and len(doc.get('instruments') or {})!=34:
+                      raise ValueError('incomplete live sniper index')
+                  if path.startswith('bias/') and (not doc.get('elementByElementAudit') or not doc.get('symbol')):
+                      raise ValueError('live card lacks audit')
+              elif b'DAILY_BIAS' not in raw:
+                  raise ValueError('live bias lock unavailable')
+              return tree,path,raw
+          jobs=[(host,tree,path) for host,tree in pairs for path in files]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex: results=list(ex.map(pull,jobs))
+          for tree,path,raw in results:
+              dst=os.path.join(tree,'public',path);os.makedirs(os.path.dirname(dst),exist_ok=True)
+              with open(dst,'wb') as f:f.write(raw)
+          print('restored',len(results),'verified live baseline files')
+          PY
+          python3 tools/check-bias-audits.py
+      - name: Validate safety tests and fetch measured books
+        timeout-minutes: 10
+        run: |
+          python3 test-sniper-quality.py
+          python3 -m refresh.books --publish
+      - name: Generate and recheck non-gold setups using free models
+        timeout-minutes: 75
+        env:
+          CI_KEY: ${{ secrets.CI_KEY }}
+          ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
+          GOLD_MODEL: beam-free
+          PAIR_MODEL: beam-free
+          GOLD_EFFORT: high
+          PAIR_EFFORT: medium
+          BIAS_WORKERS: '6'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 tools/release-sniper-batch.py UKOIL,GBPUSD,VIX,MSFT
+      - name: Verify new gold package and live session before deploy
+        run: |
+          python3 - <<'PY'
+          import datetime,json,sys
+          now=datetime.datetime.now(datetime.timezone.utc)
+          for tree in ('xau-elite-fonda','xau-elite-fonda2'):
+              root=tree+'/public/'
+              d=json.load(open(root+'sniper/XAUUSD.json'));b=json.load(open(root+'bias/XAUUSD.json'));i=json.load(open(root+'sniper/index.json'))
+              age=(now-datetime.datetime.fromisoformat(d['generatedAt'].replace('Z','+00:00'))).total_seconds()
+              n=sum(len(d.get(k) or []) for k in ('dailySniper','intradaySetups','scalpSetups'))
+              if not (d.get('qualityVersion')=='conditional-v1' and d.get('ok') and n and 0<=age<36*3600 and d.get('lockedForDate')==b.get('lockedForDate') and d.get('barAsOf')==b.get('barAsOf') and (i.get('instruments') or {}).get('XAUUSD',{}).get('setups')):
+                  sys.exit('BLOCK: gold setup is absent, stale, unvalidated or mismatched')
+              print(tree,'verified',n,'conditional setup(s), age',int(age),'seconds')
+          PY
+      - name: Verify batch result before deploy
+        run: |
+          python3 - <<'PY'
+          import json,sys
+          for tree in ('xau-elite-fonda','xau-elite-fonda2'):
+              root=tree+'/public/';index=json.load(open(root+'sniper/index.json'))
+              generated=index.get('batchGenerated') or []
+              if not generated:sys.exit('BLOCK: no validated batch outputs')
+              for sym in generated:
+                  d=json.load(open(root+'sniper/'+sym+'.json'));b=json.load(open(root+'bias/'+sym+'.json'))
+                  if not(d.get('qualityVersion')=='conditional-v1' and d.get('setups') and d.get('lockedForDate')==b.get('lockedForDate') and d.get('barAsOf')==b.get('barAsOf')):sys.exit('BLOCK: invalid '+sym)
+              print(tree,'new validated instruments',len(generated),'withheld',len(index.get('batchWithheld') or []))
+          PY
+      - name: Set up Node for isolated Phase 6 checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+      - name: Deploy with existing safeguards
+        env:
+          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
+        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
+      - name: Verify live gold and batch release
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request
+          for host in ('https://xau-elite-fx.surge.sh','https://xau-elite-fx2.surge.sh'):
+              url=host+'/sniper/XAUUSD.json?verification='+str(time.time_ns())
+              d=json.load(urllib.request.urlopen(url,timeout=30)); n=sum(len(d.get(k) or []) for k in ('dailySniper','intradaySetups','scalpSetups'))
+              if d.get('qualityVersion')!='conditional-v1' or not n:raise SystemExit('BLOCK: live gold release absent on '+host)
+              print(host,'live conditional gold setups',n,'generated',d.get('generatedAt'))
+              idx=json.load(urllib.request.urlopen(host+'/sniper/index.json?verification='+str(time.time_ns()),timeout=30))
+              gen=idx.get('batchGenerated') or []
+              if not gen: raise SystemExit('BLOCK: no batch published on '+host)
+              for sym in gen:
+                  d=json.load(urllib.request.urlopen(host+'/sniper/'+sym+'.json?verification='+str(time.time_ns()),timeout=30))
+                  if d.get('qualityVersion')!='conditional-v1' or not d.get('setups'):raise SystemExit('BLOCK: missing '+sym)
+              print(host,'verified batch',len(gen),'withheld',len(idx.get('batchWithheld') or []))
+          PY
+      - name: Commit restored and newly validated sniper files only
+        run: |
+          git config user.name xef-cycle-bot
+          git config user.email xef-cycle-bot@users.noreply.github.com
+          git add xau-elite-fonda/public/sniper/*.json xau-elite-fonda2/public/sniper/*.json
+          git diff --cached --quiet && exit 0
+          git commit -m "data: validated multi-instrument sniper $(date -u '+%Y-%m-%d %H:%M UTC')"
+          # Reject a concurrent update rather than rebasing through unrelated deploy mutations.
+          git push origin HEAD:main
