@@ -225,6 +225,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/test-provisional.py"
           python3 "$GITHUB_WORKSPACE/test-inputs.py"
           python3 "$GITHUB_WORKSPACE/test-sniper-quality.py"
+          PYTHONDONTWRITEBYTECODE=1 python3 "$GITHUB_WORKSPACE/test-cycle-reliability.py"
           python3 "$GITHUB_WORKSPACE/test-autorun.py"
 
       - name: Restore the live LEDGER only (keep the repo's rule set)

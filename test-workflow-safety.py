@@ -31,6 +31,7 @@ class Tests(unittest.TestCase):
     def test_refresh_ai_failures_cannot_be_swallowed(self):
         ss=steps('refresh-data.yml');p=step(ss,'AI preflight');b=step(ss,'Pairs — daily bias')
         self.assertFalse(p.get('continue-on-error',False));self.assertIn('exit 1',p['run']);self.assertFalse(b.get('continue-on-error',False))
+        loc=step(ss,'Localize regenerated prose');self.assertFalse(loc.get('continue-on-error',False));self.assertIn('wait "$pid" || failed=1',loc['run'])
         self.assertFalse(any('Auto-dispatch' in x.get('name','') for x in ss))
     def test_gold_requires_eight_fresh_charts_and_no_auto_dispatch(self):
         ss=steps('live-charts.yml');pull=step(ss,'Pull XAUUSD');verify=step(ss,'Verify published gold charts')

@@ -182,28 +182,31 @@ jobs:
           python3 -m refresh.audit_all
           python3 tools/check-bias-audits.py
 
-      - name: Localize regenerated prose ATOMICALLY with this refresh (R176)
+      - name: Localize regenerated prose before publishing
         if: env.SKIP_REFRESH != '1'
-        continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           cd /home/user
           T0=$(date +%s)
-          python3 tools/i18n-audit-pack.py || echo "::warning::audit-pack incomplete (cache resumes next run)"
+          python3 tools/i18n-audit-pack.py
           echo "audit-pack seconds: $(( $(date +%s) - T0 ))"
-          python3 tools/i18n-purity.py purge || echo "::warning::purity purge failed"
-          python3 tools/i18n-build-bundles.py || echo "::warning::locale bundle rebuild failed"
+          python3 tools/i18n-purity.py purge
+          python3 tools/i18n-build-bundles.py
           T1=$(date +%s)
           # R176b: the 8 languages are relay-bound, not CPU-bound — run them CONCURRENTLY.
           # R178: zh removed by owner order — Chinese is no longer offered or translated.
           # Serial cost measured on run 45775344975: ~2.5 min/lang (≈1400 fresh strings
           # per language every hour, because narratives embed the hourly counts/dates).
+          pids=()
           for L in fr it es de pt ar nl tr; do
-            ( python3 tools/localize-data.py "$L" || echo "::warning::localize-data $L incomplete" ) &
+            python3 tools/localize-data.py "$L" &
+            pids+=("$!")
           done
-          wait
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          if [ "$failed" -ne 0 ]; then echo "::error::Localization failed; release blocked"; exit 1; fi
           echo "localize seconds: $(( $(date +%s) - T1 ))"
-          python3 tools/localize-data.py assemble || echo "::warning::sidecar assemble failed"
+          python3 tools/localize-data.py assemble
           echo "sidecar bytes: $(stat -c%s xau-elite-fonda2/public/data-i18n.json 2>/dev/null || echo 0)"
           echo "chain total seconds: $(( $(date +%s) - T0 ))"
 
