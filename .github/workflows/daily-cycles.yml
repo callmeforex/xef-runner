@@ -214,12 +214,17 @@ jobs:
               print('UTC-session opening window passed; no delay.')
           PYWAIT
 
+      - name: Refresh measured gold book before input checks
+        if: env.SKIP != '1'
+        run: python3 /home/user/tools/refresh-gold-book.py
+
       - name: Unit checks (freshness gate + the bias badge's meaning)
         if: env.SKIP != '1'
         run: |
           python3 "$GITHUB_WORKSPACE/test-desk-fresh.py"
           python3 "$GITHUB_WORKSPACE/test-provisional.py"
           python3 "$GITHUB_WORKSPACE/test-inputs.py"
+          python3 "$GITHUB_WORKSPACE/test-sniper-quality.py"
           python3 "$GITHUB_WORKSPACE/test-autorun.py"
 
       - name: Restore the live LEDGER only (keep the repo's rule set)
