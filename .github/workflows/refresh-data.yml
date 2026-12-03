@@ -2,7 +2,7 @@ name: XAU ELITE FX — Refresh All Page Data (COT · Seasonality · Verdicts · 
 
 on:
   schedule:
-    - cron: '7 */1 * * *'
+    - cron: '8 */1 * * *'
   workflow_dispatch:
     inputs:
       allow_partial:

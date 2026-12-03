@@ -9,7 +9,7 @@ name: XAU ELITE FX — Live Gold Bars (every 20m, TradingView, $0 AI)
 
 on:
   schedule:
-    - cron: '*/20 * * * 0-5'
+    - cron: '3,23,43 * * * 0-5'
   workflow_dispatch:
 
 permissions:
