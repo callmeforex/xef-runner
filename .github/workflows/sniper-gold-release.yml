@@ -1,0 +1,110 @@
+name: Controlled gold Sniper release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: xef-deploy
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout site
+        uses: actions/checkout@v4
+        with:
+          repository: callmeforex/xau-elite-fx
+          token: ${{ secrets.GH_PAT }}
+          fetch-depth: 0
+      - name: Map repo path
+        run: sudo ln -sfn "$GITHUB_WORKSPACE" /home/user
+      - name: Install dependencies
+        run: python3 -m pip install --quiet websocket-client requests
+      - name: Restore current live bias and sniper data, without downgrading
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, json, os, urllib.request
+          from refresh import sniper as S
+          pairs=[('https://xau-elite-fx.surge.sh','xau-elite-fonda'),('https://xau-elite-fx2.surge.sh','xau-elite-fonda2')]
+          files=['bias-all.json','daily-bias-locked.js','sniper/index.json'] + ['%s/%s.json'%(folder,sym) for folder in ('bias','sniper') for sym in S.UNIVERSE]
+          def pull(job):
+              host, tree, path=job
+              req=urllib.request.Request(host+'/'+path+'?release-baseline=1',headers={'Cache-Control':'no-cache','User-Agent':'XEF-release'})
+              with urllib.request.urlopen(req,timeout=35) as r: raw=r.read()
+              if path.endswith('.json'):
+                  doc=json.loads(raw)
+                  if path=='bias-all.json' and (len(doc.get('symbols') or {})!=34 or any(not x.get('elementByElementAudit') for x in (doc.get('symbols') or {}).values())):
+                      raise ValueError('incomplete live bias index')
+                  if path=='sniper/index.json' and len(doc.get('instruments') or {})!=34:
+                      raise ValueError('incomplete live sniper index')
+                  if path.startswith('bias/') and (not doc.get('elementByElementAudit') or not doc.get('symbol')):
+                      raise ValueError('live card lacks audit')
+              elif b'DAILY_BIAS' not in raw:
+                  raise ValueError('live bias lock unavailable')
+              return tree,path,raw
+          jobs=[(host,tree,path) for host,tree in pairs for path in files]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex: results=list(ex.map(pull,jobs))
+          for tree,path,raw in results:
+              dst=os.path.join(tree,'public',path);os.makedirs(os.path.dirname(dst),exist_ok=True)
+              with open(dst,'wb') as f:f.write(raw)
+          print('restored',len(results),'verified live baseline files')
+          PY
+          python3 tools/check-bias-audits.py
+      - name: Validate safety tests and fetch fresh gold book
+        run: |
+          python3 test-sniper-quality.py
+          python3 tools/refresh-gold-book.py
+      - name: Generate real validated gold setups
+        timeout-minutes: 15
+        env:
+          CI_KEY: ${{ secrets.CI_KEY }}
+          ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
+          GOLD_MODEL: beam-free
+          GOLD_EFFORT: high
+          BIAS_WORKERS: '1'
+        run: python3 -m refresh.sniper_ai --symbol XAUUSD --force
+      - name: Verify new gold package and live session before deploy
+        run: |
+          python3 - <<'PY'
+          import datetime,json,sys
+          now=datetime.datetime.now(datetime.timezone.utc)
+          for tree in ('xau-elite-fonda','xau-elite-fonda2'):
+              root=tree+'/public/'
+              d=json.load(open(root+'sniper/XAUUSD.json'));b=json.load(open(root+'bias/XAUUSD.json'));i=json.load(open(root+'sniper/index.json'))
+              age=(now-datetime.datetime.fromisoformat(d['generatedAt'].replace('Z','+00:00'))).total_seconds()
+              n=sum(len(d.get(k) or []) for k in ('dailySniper','intradaySetups','scalpSetups'))
+              if not (d.get('qualityVersion')=='conditional-v1' and d.get('ok') and n and 0<=age<900 and d.get('lockedForDate')==b.get('lockedForDate') and d.get('barAsOf')==b.get('barAsOf') and (i.get('instruments') or {}).get('XAUUSD',{}).get('setups')):
+                  sys.exit('BLOCK: gold setup is absent, stale, unvalidated or mismatched')
+              print(tree,'verified',n,'conditional setup(s), age',int(age),'seconds')
+          PY
+      - name: Set up Node for isolated Phase 6 checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+      - name: Deploy with existing safeguards
+        env:
+          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
+        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
+      - name: Verify live gold release
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request
+          for host in ('https://xau-elite-fx.surge.sh','https://xau-elite-fx2.surge.sh'):
+              url=host+'/sniper/XAUUSD.json?verification='+str(time.time_ns())
+              d=json.load(urllib.request.urlopen(url,timeout=30)); n=sum(len(d.get(k) or []) for k in ('dailySniper','intradaySetups','scalpSetups'))
+              if d.get('qualityVersion')!='conditional-v1' or not n:raise SystemExit('BLOCK: live gold release absent on '+host)
+              print(host,'live conditional gold setups',n,'generated',d.get('generatedAt'))
+          PY
+      - name: Commit validated gold setup and updated index only
+        run: |
+          git config user.name xef-cycle-bot
+          git config user.email xef-cycle-bot@users.noreply.github.com
+          git add xau-elite-fonda/public/sniper/XAUUSD.json xau-elite-fonda/public/sniper/index.json xau-elite-fonda2/public/sniper/XAUUSD.json xau-elite-fonda2/public/sniper/index.json
+          git diff --cached --quiet && exit 0
+          git commit -m "data: validated gold sniper $(date -u '+%Y-%m-%d %H:%M UTC')"
+          git pull --rebase origin main
+          git push origin HEAD:main
