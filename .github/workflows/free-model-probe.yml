@@ -1,0 +1,42 @@
+name: Free model route check (no deployment)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout site
+        uses: actions/checkout@v4
+        with:
+          repository: callmeforex/xau-elite-fx
+          token: ${{ secrets.GH_PAT }}
+      - name: Run offline price-guard tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 test-sniper-quality.py
+      - name: Check free-only model availability without deployment
+        env:
+          CI_KEY: ${{ secrets.CI_KEY }}
+          ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 - <<'PY'
+          from refresh import ai_route as r
+          successes = 0
+          for model in r.FALLBACK_CHAIN:
+              if not r._zero_priced(model):
+                  print(model, 'SKIP: current catalog did not confirm zero price', flush=True)
+                  continue
+              print(model, 'catalog confirms zero price; checking availability', flush=True)
+              try:
+                  _, meta = r._call_once(model, 'Reply OK.', 'Reply OK.', max_tokens=16, timeout=25)
+                  successes += 1
+                  print(model, 'OK; served as', meta.get('model'), flush=True)
+              except Exception as e:
+                  print(model, 'FAILED:', str(e)[:250], flush=True)
+          print('free model(s) answered:', successes)
+          raise SystemExit(0 if successes else 1)
+          PY
