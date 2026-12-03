@@ -350,48 +350,8 @@ jobs:
         with:
           node-version: '22.12.0'
 
-      - name: Deploy both sites to Surge
+      - name: Pre-deploy report and freshness validation
         if: env.SKIP != '1'
-        env:
-          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
-          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
-          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
-          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
-        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
-
-      - name: Verify live after deploy (the desk customers read must be this session's)
-        if: env.SKIP != '1'
-        run: |
-          sleep 5
-          for h in https://xau-elite-fx.surge.sh https://xau-elite-fx2.surge.sh; do
-            curl -fsS -o /dev/null -w "$h /home : %{http_code}\n" "$h/"
-            curl -fsS -o /dev/null -w "$h chartdata : %{http_code}\n" "$h/chartdata/chart-XAUUSD-1D.json"
-            python3 /home/user/desk_fresh.py --host "$h" || {
-              echo "::error::$h is not serving a desk anchored on the last closed candle"; exit 1; }
-          done
-          python3 - <<'EOF'
-          import json, urllib.request, datetime, sys
-          now = datetime.datetime.now(datetime.timezone.utc)
-          bad = 0
-          for host in ("https://xau-elite-fx.surge.sh", "https://xau-elite-fx2.surge.sh"):
-              for path in ("/bias-all.json", "/sniper/index.json"):
-                  try:
-                      raw = urllib.request.urlopen(host + path + "?cb=" + str(now.timestamp()), timeout=30).read()
-                      g = json.loads(raw).get("generatedAt")
-                      age = (now - datetime.datetime.fromisoformat(str(g).replace("Z", "+00:00"))).total_seconds() / 3600.0
-                      if age <= 14:
-                          print("OK   %s%s - generatedAt %s (%.1f h)" % (host, path, g, age))
-                      else:
-                          print("::error::%s%s - generatedAt %s (%.1f h) IS NOT THIS SESSION'S" % (host, path, g, age))
-                          bad += 1
-                  except Exception as e:
-                      print("::error::%s%s unreachable (%s)" % (host, path, e)); bad += 1
-          print("live desk check: %d problem(s)" % bad)
-          sys.exit(1 if bad else 0)
-          EOF
-
-      - name: Report the full chain (and fail the run if a page did not refresh)
-        if: always() && env.SKIP != '1'
         run: |
           echo "──────── AI stage ledger ────────"
           if [ -f /tmp/xef-cycle-status.tsv ]; then
@@ -496,20 +456,63 @@ jobs:
           python3 /home/user/report-chain.py || BAD=1
           exit $BAD
 
+      - name: Validate release baseline and bias audits before deployment
+        if: env.SKIP != '1'
+        run: |
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" || { echo '::error::Site branch changed during build; refusing stale deploy'; exit 1; }
+          python3 tools/check-bias-audits.py
+
+      - name: Deploy both sites to Surge
+        if: env.SKIP != '1'
+        env:
+          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          P6_CF_ACCOUNT_ID: ${{ secrets.P6_CF_ACCOUNT_ID }}
+          P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
+        run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
+
+      - name: Verify live after deploy (the desk customers read must be this session's)
+        if: env.SKIP != '1'
+        run: |
+          sleep 5
+          for h in https://xau-elite-fx.surge.sh https://xau-elite-fx2.surge.sh; do
+            curl -fsS -o /dev/null -w "$h /home : %{http_code}\n" "$h/"
+            curl -fsS -o /dev/null -w "$h chartdata : %{http_code}\n" "$h/chartdata/chart-XAUUSD-1D.json"
+            python3 /home/user/desk_fresh.py --host "$h" || {
+              echo "::error::$h is not serving a desk anchored on the last closed candle"; exit 1; }
+          done
+          python3 - <<'EOF'
+          import json, urllib.request, datetime, sys
+          now = datetime.datetime.now(datetime.timezone.utc)
+          bad = 0
+          for host in ("https://xau-elite-fx.surge.sh", "https://xau-elite-fx2.surge.sh"):
+              for path in ("/bias-all.json", "/sniper/index.json"):
+                  try:
+                      raw = urllib.request.urlopen(host + path + "?cb=" + str(now.timestamp()), timeout=30).read()
+                      g = json.loads(raw).get("generatedAt")
+                      age = (now - datetime.datetime.fromisoformat(str(g).replace("Z", "+00:00"))).total_seconds() / 3600.0
+                      if age <= 14:
+                          print("OK   %s%s - generatedAt %s (%.1f h)" % (host, path, g, age))
+                      else:
+                          print("::error::%s%s - generatedAt %s (%.1f h) IS NOT THIS SESSION'S" % (host, path, g, age))
+                          bad += 1
+                  except Exception as e:
+                      print("::error::%s%s unreachable (%s)" % (host, path, e)); bad += 1
+          print("live desk check: %d problem(s)" % bad)
+          sys.exit(1 if bad else 0)
+          EOF
+
       - name: Commit updated data back to the repo (keeps history + next run's ledger)
-        if: always() && env.SKIP != '1'
+        if: env.SKIP != '1'
         run: |
           cd /home/user
           git config user.name  "xef-cycle-bot"
           git config user.email "xef-cycle-bot@users.noreply.github.com"
-          git add -A
+          git add -A -- . ":(exclude)**/__pycache__/**" ":(exclude)**/*.pyc"
           if git diff --cached --quiet; then
             echo "nothing new to commit"
           else
             git commit -m "cycle: ${CYCLE:-daily-bias} $(date -u '+%Y-%m-%d %H:%M UTC')"
-            for attempt in 1 2 3; do
-              git pull --rebase --autostash origin main && git push origin main && break
-              echo "push collided with another commit (attempt $attempt) — rebasing"
-              sleep 3
-            done
+            git push origin HEAD:main  # fail on race or push error; never rebase deployed data
           fi

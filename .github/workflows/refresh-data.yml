@@ -29,7 +29,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - name: Checkout private repo
         uses: actions/checkout@v4
@@ -138,7 +138,6 @@ jobs:
       - name: AI preflight — model endpoint + credit check
         if: env.SKIP_REFRESH != '1' && env.STALE_SYMS != ''
         id: ai_ok
-        continue-on-error: true
         env:
           ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
           CI_KEY: ${{ secrets.CI_KEY }}
@@ -147,14 +146,13 @@ jobs:
           if python3 -m refresh.ai_preflight --require-credit; then
             echo "AI_READY=1" >> "$GITHUB_ENV"
           else
-            echo "::warning::AI gateway preflight failed — keeping the existing daily-bias cards and still deploying the fresh non-AI data"
-            echo "AI_READY=0" >> "$GITHUB_ENV"
+            echo "::error::No eligible model route answered; preserving the existing live desk."
+            exit 1
           fi
 
       - name: Pairs — daily bias for all 34 instruments (per-symbol evidence + AI)
         if: env.SKIP_REFRESH != '1' && env.STALE_SYMS != '' && env.AI_READY == '1'
-        timeout-minutes: 25
-        continue-on-error: true
+        timeout-minutes: 90
         env:
           ASHNA_KEY: ${{ secrets.ASHNA_KEY }}
           CI_KEY: ${{ secrets.CI_KEY }}
@@ -215,6 +213,13 @@ jobs:
         with:
           node-version: '22.12.0'
 
+      - name: Validate release baseline and bias audits before deployment
+        if: env.SKIP_REFRESH != '1'
+        run: |
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" || { echo '::error::Site branch changed during build; refusing stale deploy'; exit 1; }
+          python3 tools/check-bias-audits.py
+
       - name: Deploy both sites to Surge
         if: env.SKIP_REFRESH != '1'
         env:
@@ -236,66 +241,10 @@ jobs:
           cd /home/user
           git config user.name  "xef-data-bot"
           git config user.email "xef-data-bot@users.noreply.github.com"
-          git add -A
+          git add -A -- . ":(exclude)**/__pycache__/**" ":(exclude)**/*.pyc"
           if git diff --cached --quiet; then
             echo "nothing changed"
           else
             git commit -m "data: refresh $(date -u '+%Y-%m-%d %H:%M UTC')"
-            for attempt in 1 2 3; do
-              git pull --rebase --autostash origin main && git push origin main && break
-              echo "push collided with another commit (attempt $attempt) — rebasing"
-              sleep 3
-            done
+            git push origin HEAD:main  # fail on race or push error; never rebase deployed data
           fi
-
-      - name: Auto-dispatch full Daily Cycle if desk setups/locked bias still behind
-        if: always()
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          GH_TOKEN_FALLBACK: ${{ github.token }}
-        run: |
-          if [ "$(TZ=Africa/Casablanca date '+%u')" = "6" ]; then
-            echo "Saturday in Casablanca — skipping daily-cycles auto-dispatch"
-            exit 0
-          fi
-          set +e
-          OUT=$(python3 /home/user/desk_fresh.py)
-          RC=$?
-          set -e
-          echo "post-refresh desk_fresh: $OUT (exit $RC)"
-          if [ "$RC" -eq 0 ]; then
-            exit 0
-          fi
-          python3 - <<'PY'
-          import json, os, urllib.request
-          tok = os.environ.get("GH_PAT") or os.environ.get("GH_TOKEN_FALLBACK") or ""
-          if not tok:
-              print("no token for workflow dispatch")
-              raise SystemExit(0)
-          headers = {
-              "Authorization": f"Bearer {tok}",
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "xef-auto-dispatcher",
-          }
-          runs_url = "https://api.github.com/repos/callmeforex/xef-runner/actions/workflows/daily-cycles.yml/runs?per_page=5"
-          try:
-              req = urllib.request.Request(runs_url, headers=headers)
-              runs = json.loads(urllib.request.urlopen(req, timeout=15).read()).get("workflow_runs", [])
-              active = [r for r in runs if r.get("status") in ("in_progress", "queued", "waiting", "requested", "pending")]
-              if active:
-                  print(f"daily-cycles.yml already active/queued (run {active[0].get('id')} status={active[0].get('status')}) — not dispatching duplicate")
-                  raise SystemExit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f"warning: could not check active runs ({e})")
-          disp_url = "https://api.github.com/repos/callmeforex/xef-runner/actions/workflows/daily-cycles.yml/dispatches"
-          body = json.dumps({"ref": "main", "inputs": {"cycle": "daily-bias", "rebuild": "if-behind"}}).encode()
-          try:
-              req = urllib.request.Request(disp_url, data=body, headers={**headers, "Content-Type": "application/json"}, method="POST")
-              with urllib.request.urlopen(req, timeout=15) as r:
-                  print(f"dispatched daily-cycles.yml on callmeforex/xef-runner (HTTP {r.status})")
-          except Exception as e:
-              print(f"warning: could not dispatch daily-cycles.yml ({e})")
-          PY

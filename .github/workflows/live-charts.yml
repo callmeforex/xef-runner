@@ -62,8 +62,19 @@ jobs:
           cd /home/user
           python3 - <<'EOF'
           from refresh import charts, common as C
+          import datetime, json, os
+          start = datetime.datetime.now(datetime.timezone.utc).timestamp() - 5
           r = charts.run(scope='gold')
           C.log('live-charts: %s' % r)
+          if r.get('failed') or r.get('series') != len(charts.TFS):
+              raise SystemExit('BLOCK: incomplete gold chart refresh')
+          for pub in C.PUBLIC:
+              for tf in charts.TFS:
+                  path = os.path.join(pub, 'chartdata', 'chart-XAUUSD-%s.json' % tf)
+                  d = json.load(open(path))['data']
+                  stamp = datetime.datetime.fromisoformat(d['fetchedAt'].replace('Z','+00:00')).timestamp()
+                  if stamp < start or not d.get('bars'):
+                      raise SystemExit('BLOCK: stale or empty chart: '+path)
           EOF
 
       - name: Set up Node for isolated Phase 6 checks
@@ -71,6 +82,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.12.0'
+
+      - name: Validate release baseline and bias audits before deployment
+        if: steps.gate.outputs.skip != '1'
+        run: |
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" || { echo '::error::Site branch changed during build; refusing stale deploy'; exit 1; }
+          python3 tools/check-bias-audits.py
 
       - name: Deploy both sites to Surge
         if: steps.gate.outputs.skip != '1'
@@ -81,6 +99,21 @@ jobs:
           P6_CF_READ_TOKEN: ${{ secrets.P6_CF_READ_TOKEN }}
           XEF_KEEP_BUILD_STAMP: '1'
         run: bash /home/user/tools/p6-ci-harness/run.sh --deploy
+
+      - name: Verify published gold charts match this run on both mirrors
+        if: steps.gate.outputs.skip != '1'
+        run: |
+          python3 - <<'PYCODE'
+          import json,time,urllib.request
+          from refresh import charts
+          for host,tree in [('https://xau-elite-fx.surge.sh','xau-elite-fonda'),('https://xau-elite-fx2.surge.sh','xau-elite-fonda2')]:
+              for tf in charts.TFS:
+                  path='chartdata/chart-XAUUSD-%s.json' % tf
+                  with open(tree+'/public/'+path) as f: expected=json.load(f)
+                  with urllib.request.urlopen(host+'/'+path+'?verify='+str(time.time_ns()),timeout=30) as f: actual=json.load(f)
+                  if expected != actual: raise SystemExit('BLOCK: live chart differs: '+host+'/'+path)
+              print(host,'all eight charts match the release')
+          PYCODE
 
       - name: Commit updated gold bars
         if: steps.gate.outputs.skip != '1'
@@ -99,61 +132,4 @@ jobs:
                   xau-elite-fonda2/public/sniper/*.json
           git diff --cached --quiet && exit 0
           git commit -m "charts: XAUUSD $(date -u '+%Y-%m-%d %H:%M UTC')"
-          for attempt in 1 2 3; do
-            git pull --rebase --autostash origin main && git push origin main && break
-            sleep 2
-          done
-
-      - name: Auto-dispatch Daily Cycle when Desk is Behind Last Closed Candle
-        if: steps.gate.outputs.skip != '1'
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          GH_TOKEN_FALLBACK: ${{ github.token }}
-        run: |
-          if [ "$(TZ=Africa/Casablanca date '+%u')" = "6" ]; then
-            echo "Saturday in Casablanca — market closed, skipping daily-cycles check"
-            exit 0
-          fi
-          set +e
-          OUT=$(python3 /home/user/desk_fresh.py)
-          RC=$?
-          set -e
-          echo "desk_fresh after gold-bars update: $OUT (exit $RC)"
-          if [ "$RC" -eq 0 ]; then
-            echo "Desk is FRESH — no daily-cycles dispatch needed."
-            exit 0
-          fi
-          echo "::notice::Desk is BEHIND ($OUT) — checking if daily-cycles.yml is already running on callmeforex/xef-runner..."
-          python3 - <<'PY'
-          import json, os, urllib.request
-          tok = os.environ.get("GH_PAT") or os.environ.get("GH_TOKEN_FALLBACK") or ""
-          if not tok:
-              print("no token available for workflow dispatch")
-              raise SystemExit(0)
-          headers = {
-              "Authorization": f"Bearer {tok}",
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "xef-auto-dispatcher",
-          }
-          runs_url = "https://api.github.com/repos/callmeforex/xef-runner/actions/workflows/daily-cycles.yml/runs?per_page=5"
-          try:
-              req = urllib.request.Request(runs_url, headers=headers)
-              runs = json.loads(urllib.request.urlopen(req, timeout=15).read()).get("workflow_runs", [])
-              active = [r for r in runs if r.get("status") in ("in_progress", "queued", "waiting", "requested", "pending")]
-              if active:
-                  print(f"daily-cycles.yml already active/queued (run {active[0].get('id')} status={active[0].get('status')}) — skipping duplicate dispatch")
-                  raise SystemExit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f"warning: could not check active runs ({e})")
-          disp_url = "https://api.github.com/repos/callmeforex/xef-runner/actions/workflows/daily-cycles.yml/dispatches"
-          body = json.dumps({"ref": "main", "inputs": {"cycle": "daily-bias", "rebuild": "if-behind"}}).encode()
-          try:
-              req = urllib.request.Request(disp_url, data=body, headers={**headers, "Content-Type": "application/json"}, method="POST")
-              with urllib.request.urlopen(req, timeout=15) as r:
-                  print(f"Successfully dispatched daily-cycles.yml on callmeforex/xef-runner (HTTP {r.status})")
-          except Exception as e:
-              print(f"warning: could not dispatch daily-cycles.yml ({e})")
-          PY
+          git push origin HEAD:main  # fail on race or push error; never rebase deployed data
