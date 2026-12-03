@@ -170,9 +170,19 @@ jobs:
           else
             python3 -m refresh.bias_all --symbols "$STALE_SYMS"
           fi
-          python3 -m refresh.extras || true
-          python3 -m refresh.audit14 || true
-          python3 -m refresh.audit_all || true
+
+      # The model step has its own timeout and may be interrupted after writing
+      # cards. Audit rebuilding must not be inside that timeout: otherwise a
+      # partial rebuild can overwrite the live desk with 34 audit-less cards.
+      - name: Rebuild measured daily-bias audits after the model step
+        if: env.SKIP_REFRESH != '1' && env.STALE_SYMS != '' && env.AI_READY == '1'
+        timeout-minutes: 20
+        run: |
+          cd /home/user
+          python3 -m refresh.extras || echo "::warning::extra inputs incomplete; audits label unavailable feeds"
+          python3 -m refresh.audit14
+          python3 -m refresh.audit_all
+          python3 tools/check-bias-audits.py
 
       - name: Localize regenerated prose ATOMICALLY with this refresh (R176)
         if: env.SKIP_REFRESH != '1'

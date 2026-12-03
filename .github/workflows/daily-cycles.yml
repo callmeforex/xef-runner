@@ -192,6 +192,24 @@ jobs:
           done
           echo "repo now contains:" && ls /home/user | head -10
 
+      # The tape's UTC-session 15m area needs two real bars. Immediately
+      # after midnight only one exists; wait rather than bypassing its test.
+      - name: Wait for the opening session's second 15-minute bar
+        if: env.SKIP != '1'
+        timeout-minutes: 17
+        run: |
+          python3 - <<'PYWAIT'
+          import datetime as dt, time
+          now = dt.datetime.now(dt.timezone.utc)
+          ready = now.replace(hour=0, minute=16, second=0, microsecond=0)
+          delay = max(0, (ready - now).total_seconds())
+          if delay:
+              print('Waiting %.0f seconds for the second UTC-session 15m bar; input checks remain mandatory.' % delay, flush=True)
+              time.sleep(delay)
+          else:
+              print('UTC-session opening window passed; no delay.')
+          PYWAIT
+
       - name: Unit checks (freshness gate + the bias badge's meaning)
         if: env.SKIP != '1'
         run: |
