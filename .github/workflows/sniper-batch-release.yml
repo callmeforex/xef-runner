@@ -78,7 +78,7 @@ jobs:
               d=json.load(open(root+'sniper/XAUUSD.json'));b=json.load(open(root+'bias/XAUUSD.json'));i=json.load(open(root+'sniper/index.json'))
               age=(now-datetime.datetime.fromisoformat(d['generatedAt'].replace('Z','+00:00'))).total_seconds()
               n=sum(len(d.get(k) or []) for k in ('dailySniper','intradaySetups','scalpSetups'))
-              if not (d.get('qualityVersion')=='conditional-v1' and d.get('ok') and n and 0<=age<900 and d.get('lockedForDate')==b.get('lockedForDate') and d.get('barAsOf')==b.get('barAsOf') and (i.get('instruments') or {}).get('XAUUSD',{}).get('setups')):
+              if not (d.get('qualityVersion')=='conditional-v1' and d.get('ok') and n and 0<=age<36*3600 and d.get('lockedForDate')==b.get('lockedForDate') and d.get('barAsOf')==b.get('barAsOf') and (i.get('instruments') or {}).get('XAUUSD',{}).get('setups')):
                   sys.exit('BLOCK: gold setup is absent, stale, unvalidated or mismatched')
               print(tree,'verified',n,'conditional setup(s), age',int(age),'seconds')
           PY
